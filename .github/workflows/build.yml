@@ -738,6 +738,9 @@ jobs:
           test -f app/src/main/assets/venus/libvulkan_virtio.so
           rm venus.tzst
 
+      - name: Apply native touch patch
+        run: git apply native-touch.patch
+
       - name: Build
         id: build
         env:
