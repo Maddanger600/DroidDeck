@@ -1,0 +1,96 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -148,3 +148,3 @@ android {
+     defaultConfig {
+-        applicationId "com.droiddeck.launcher"
++        applicationId "com.droiddeck.touch"
+         minSdkVersion 26
+diff --git a/app/src/main/java/com/droiddeck/launcher/SessionActivity.kt b/app/src/main/java/com/droiddeck/launcher/SessionActivity.kt
+--- a/app/src/main/java/com/droiddeck/launcher/SessionActivity.kt
++++ b/app/src/main/java/com/droiddeck/launcher/SessionActivity.kt
+@@ -3489,2 +3489,3 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+         if (!penSeen && (SessionPrefs.penSeen(this) || PenStream.penConnected())) notePenSeen()
++        nativeTouch = File(Environment.getExternalStorageDirectory(), "Download/droiddeck-native-touch").exists()
+         val nextRoutedTouchMode = effectiveTouchMode()
+@@ -5484,3 +5485,3 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+     private fun scrollTouchMode(): Boolean =
+-        (routedTouchMode == SessionPrefs.TOUCH_AUTO || routedTouchMode == SessionPrefs.TOUCH_DIRECT) && padMouseMode()
++        !nativeTouchActive() && (routedTouchMode == SessionPrefs.TOUCH_AUTO || routedTouchMode == SessionPrefs.TOUCH_DIRECT) && padMouseMode()
+ 
+@@ -6544,3 +6545,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+ 
++    private fun nativeTouchActive() = nativeTouch && SessionState.mode == SessionService.MODE_STEAM
++
+     private fun effectiveTouchMode(): String {
++        val mode = chosenTouchMode()
++        return if (nativeTouchActive() && mode != SessionPrefs.TOUCH_OFF) SessionPrefs.TOUCH_DIRECT else mode
++    }
++
++    private fun chosenTouchMode(): String {
+         val options = steamTouchOptions
+@@ -6727,2 +6735,3 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+     private var screenTapsClick = true
++    private var nativeTouch = false
+ 
+@@ -6811,3 +6820,3 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+             else -> {
+-                if (com.droiddeck.launcher.input.TouchRouter.steamKeyboardZone(snapshot)) {
++                if (!nativeTouchActive() && com.droiddeck.launcher.input.TouchRouter.steamKeyboardZone(snapshot)) {
+                     val wasActive = threeFingerTap.active && event.actionMasked != MotionEvent.ACTION_DOWN
+@@ -6981,2 +6990,3 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+         }
++        if (nativeTouchActive()) return forwardNativeTouch(event, rect)
+         // With an on-screen mouse button the press comes from the button, so the pointer has to be there before
+@@ -6989,2 +6999,22 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
+ 
++    /** Every finger goes to gamescope as it is: no mouse movement, long press or gestures. */
++    private fun forwardNativeTouch(event: MotionEvent, rect: android.graphics.RectF): Boolean {
++        fun send(action: Int, index: Int) {
++            val x = event.getX(index).coerceIn(rect.left, rect.right)
++            val y = event.getY(index).coerceIn(rect.top, rect.bottom)
++            WaylandCompositor.nativeSendTouch(action, event.getPointerId(index),
++                InputSpace.x(x, outputView().width), InputSpace.y(y, outputView().height))
++        }
++        when (event.actionMasked) {
++            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
++                cursorVisible = false
++                send(0, event.actionIndex)
++            }
++            MotionEvent.ACTION_MOVE -> for (index in 0 until event.pointerCount) send(1, index)
++            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(2, event.actionIndex)
++            MotionEvent.ACTION_CANCEL -> WaylandCompositor.nativeSendTouch(3, -1, 0, 0)
++        }
++        return true
++    }
++
+     private fun forwardTouch(event: MotionEvent, rect: android.graphics.RectF): Boolean {
+diff --git a/app/src/main/java/com/droiddeck/launcher/session/SessionService.kt b/app/src/main/java/com/droiddeck/launcher/session/SessionService.kt
+--- a/app/src/main/java/com/droiddeck/launcher/session/SessionService.kt
++++ b/app/src/main/java/com/droiddeck/launcher/session/SessionService.kt
+@@ -910,2 +910,4 @@ class SessionService : Service() {
+         guest.add("DD_LAUNCH_DIR=" + sessionRoot.path)
++        if (File(Environment.getExternalStorageDirectory(), "Download/droiddeck-native-touch").exists())
++            guest.add("DD_NATIVE_TOUCH=1")
+         // this session's worker number: the shared field may be a newer session's by the time it is used
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -40,3 +40,3 @@
+     <string name="steamvr_recovery_failed">DroidDeck could not restart automatically. Close the app completely, then reopen it.</string>
+-    <string name="app_name">DroidDeck</string>
++    <string name="app_name">DroidDeck Touch</string>
+     <string name="steam_wall_label" translatable="false">DroidDeck Wall</string>
+diff --git a/tools/linuxfs/overlay/usr/local/bin/droiddeck-session b/tools/linuxfs/overlay/usr/local/bin/droiddeck-session
+--- a/tools/linuxfs/overlay/usr/local/bin/droiddeck-session
++++ b/tools/linuxfs/overlay/usr/local/bin/droiddeck-session
+@@ -2387,2 +2387,9 @@ case $mode in
+         [ -n "$app" ] || return 0
++        # Native Windows touch: every game gets passthrough (769 is the Steam client itself).
++        if [ "${DD_NATIVE_TOUCH:-0}" = 1 ]; then
++          case $app in
++            none|0|769|*[!0-9]*) ;;
++            *) xprop -root -f STEAM_TOUCH_CLICK_MODE 32c -set STEAM_TOUCH_CLICK_MODE 4; return 0 ;;
++          esac
++        fi
+         [ -f "${DD_MACHLATOR_APPS:-/tmp/droiddeck-machlator-apps}" ] && extra=$(machlator_apps)
